@@ -1,1 +1,1 @@
-"""Exercise 1: a calendar agent with one model-tool-model round trip."""
+"""Calendar assistant with a bounded tool-calling loop."""
