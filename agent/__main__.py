@@ -9,8 +9,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from .calendar_tool import calendar_tools
 from .loop import StepLimitError, run_agent
+from .tools import available_tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,7 +56,7 @@ def main():
             raise ValueError("Missing configuration: " + ", ".join(missing))
         with OpenAI(base_url=os.environ["OPENAI_BASE_URL"],
                     api_key=os.environ["OPENAI_API_KEY"], timeout=45, max_retries=0) as client:
-            tools = calendar_tools(os.environ["DATA_BASE_URL"])
+            tools = available_tools(os.environ["DATA_BASE_URL"])
             print(run_agent(client, model, task, tools, log))
         return 0
     except Exception as exc:

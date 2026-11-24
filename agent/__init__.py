@@ -1,1 +1,1 @@
-"""Calendar assistant with a bounded tool-calling loop."""
+"""Assistant for calendar, weather and train lookups with a bounded loop."""

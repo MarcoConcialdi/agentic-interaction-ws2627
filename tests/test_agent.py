@@ -13,6 +13,7 @@ from openai import APIConnectionError
 
 from agent import __main__ as cli
 from agent import calendar_tool
+from agent import data_source
 from agent.loop import MAX_STEPS
 
 
@@ -31,6 +32,16 @@ def model_reply(*calls, text=None, finish_reason=None):
 
 def calendar_response(events):
     return io.BytesIO(json.dumps({"events": events}).encode())
+
+
+def tool_call(call_id, name, arguments):
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(
+        name=name, arguments=json.dumps(arguments),
+    ))
+
+
+def json_response(data):
+    return io.BytesIO(json.dumps(data).encode())
 
 
 class CalendarTests(unittest.TestCase):
@@ -92,6 +103,7 @@ class AgentCliTests(unittest.TestCase):
             patch.dict(os.environ, environment, clear=True),
             patch.object(cli, "OpenAI") as openai,
             patch.object(calendar_tool, "urlopen", side_effect=calendar_responses) as fetch,
+            patch.object(data_source, "urlopen", fetch),
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):
@@ -199,6 +211,110 @@ class AgentCliTests(unittest.TestCase):
         (failure,) = result.log[-1]["model_step_errors"]
         self.assertEqual(failure["step"], 2)
         self.assertIn("complete tool call or answer", failure["error"])
+
+    def test_weather_and_connections_run_across_model_steps(self):
+        result = self.run_cli([
+            model_reply(tool_call("train", "get_train_connections", {
+                "origin": "ulm", "destination": "muenchen", "date": "2026-10-29",
+            })),
+            model_reply(tool_call("weather", "get_weather", {"city": "muenchen", "date": "2026-10-29"})),
+            model_reply(text="From Ulm, take TEST 100 at 08:00. Rain is likely; bring an umbrella."),
+        ], [
+            json_response({"connections": [{"train": "TEST 100", "departure": "08:00"}]}),
+            json_response({"temp_c": 5, "condition": "Rain", "rain_probability": 0.9}),
+        ], task="How do I get to Munich on 29 Oct 2026, and do I need an umbrella?")
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("TEST 100", result.stdout)
+        self.assertIn("umbrella", result.stdout)
+        self.assertEqual([call.args[0] for call in result.fetch.call_args_list], [
+            "https://calendar.example.test/v1/transit/ulm/muenchen/2026-10-29.json",
+            "https://calendar.example.test/v1/weather/muenchen/2026-10-29.json",
+        ])
+        schema_names = [schema["function"]["name"] for schema in result.requests[0]["tools"]]
+        self.assertEqual(set(schema_names), {"get_calendar_day", "get_weather", "get_train_connections"})
+        tool_messages = [message for message in result.requests[-1]["messages"] if message["role"] == "tool"]
+        self.assertEqual([message["tool_call_id"] for message in tool_messages], ["train", "weather"])
+        self.assertEqual([json.loads(message["content"])["status"] for message in tool_messages], ["ok", "ok"])
+        self.assertEqual(result.log[-1]["step"], 3)
+
+    def test_all_three_tools_can_share_one_model_step(self):
+        result = self.run_cli([
+            model_reply(
+                calendar_call("calendar", '{"date":"2026-10-29"}'),
+                tool_call("weather", "get_weather", {"city": "ulm", "date": "2026-10-29"}),
+                tool_call("train", "get_train_connections", {
+                    "origin": "ulm", "destination": "muenchen", "date": "2026-10-29",
+                }),
+            ),
+            model_reply(text="Lecture today. It is dry. No train connections are listed."),
+        ], [
+            calendar_response([{"title": "Lecture"}]),
+            json_response({"temp_c": 12, "condition": "Dry", "rain_probability": 0}),
+            json_response({"connections": []}),
+        ])
+        self.assertEqual(result.exit_code, 0)
+        results = [row for row in result.log if row["event"] == "tool_result"]
+        self.assertEqual([row["step"] for row in results], [1, 1, 1])
+        self.assertEqual([row["tool_call_id"] for row in results], ["calendar", "weather", "train"])
+        self.assertEqual(len(result.requests), 2)
+        self.assertEqual(results[-1]["result"]["data"]["connections"], [])
+
+    def test_unknown_place_and_missing_date_remain_no_data(self):
+        missing = HTTPError("https://calendar.example.test", 404, "No data", {}, None)
+        result = self.run_cli([
+            model_reply(
+                tool_call("unknown-city", "get_weather", {"city": "berlin", "date": "2026-10-29"}),
+                tool_call("missing-date", "get_train_connections", {
+                    "origin": "ulm", "destination": "muenchen", "date": "2026-12-01",
+                }),
+            ),
+            model_reply(text="No weather data for Berlin or train data for 1 December is available."),
+        ], [missing, missing])
+        self.assertEqual(result.exit_code, 0)
+        results = [row["result"] for row in result.log if row["event"] == "tool_result"]
+        self.assertEqual([row["status"] for row in results], ["no_data", "no_data"])
+        self.assertEqual(results[0]["city"], "berlin")
+        self.assertEqual(results[1]["date"], "2026-12-01")
+        self.assertTrue(all("data" not in row for row in results))
+
+    def test_weather_failure_does_not_discard_the_train_result(self):
+        error = HTTPError("https://calendar.example.test", 503, "Unavailable", {}, None)
+        result = self.run_cli([
+            model_reply(
+                tool_call("weather", "get_weather", {"city": "muenchen", "date": "2026-10-29"}),
+                tool_call("train", "get_train_connections", {
+                    "origin": "ulm", "destination": "muenchen", "date": "2026-10-29",
+                }),
+            ),
+            model_reply(tool_call("weather-retry", "get_weather", {"city": "muenchen", "date": "2026-10-29"})),
+            model_reply(text="Take TEST 100 at 08:00 and bring an umbrella."),
+        ], [
+            error,
+            json_response({"connections": [{"train": "TEST 100", "departure": "08:00"}]}),
+            json_response({"temp_c": 5, "condition": "Rain", "rain_probability": 0.9}),
+        ])
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual([row["ok"] for row in result.log if row["event"] == "tool_result"], [False, True, True])
+        self.assertEqual(result.log[-1]["event"], "final")
+
+    def test_step_limit_still_applies_when_the_model_alternates_tools(self):
+        replies = []
+        for step in range(MAX_STEPS):
+            if step % 2:
+                name, arguments = "get_weather", {"city": "ulm", "date": "2026-10-29"}
+            else:
+                name, arguments = "get_train_connections", {
+                    "origin": "ulm", "destination": "muenchen", "date": "2026-10-29",
+                }
+            replies.append(model_reply(tool_call(str(step), name, arguments)))
+        result = self.run_cli(replies, [
+            HTTPError("https://calendar.example.test", 404, "No data", {}, None) for _ in range(MAX_STEPS)
+        ])
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(len(result.requests), MAX_STEPS)
+        self.assertEqual(result.log[-1]["reason"], "step_limit")
+        self.assertEqual([row["event"] for row in result.log if row["event"] in {"final", "error"}], ["error"])
 
 
 if __name__ == "__main__":
