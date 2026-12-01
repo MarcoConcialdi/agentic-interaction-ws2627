@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from unittest.mock import patch
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 from agent import data_source
@@ -104,8 +105,8 @@ class TravelToolTests(unittest.TestCase):
                 self.assertEqual(lookup()["status"], "error")
 
     def test_registered_schema_names_match_dispatch_names(self):
-        tools = available_tools("https://example.test")
-        self.assertEqual(set(tools), {"get_calendar_day", "get_weather", "get_train_connections"})
+        tools = available_tools("https://example.test", Path("var/calendar.jsonl"))
+        self.assertEqual(set(tools), {"get_calendar_day", "get_weather", "get_train_connections", "create_appointment"})
         for name, tool in tools.items():
             self.assertEqual(name, tool.schema["function"]["name"])
             self.assertFalse(tool.schema["function"]["parameters"]["additionalProperties"])

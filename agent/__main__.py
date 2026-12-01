@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from .execution import ToolExecutor
 from .loop import StepLimitError, run_agent
 from .tools import available_tools
 
@@ -16,8 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class RunLog:
-    def __init__(self, model):
+    def __init__(self, model, condition=None):
         self.model = model
+        self.condition = condition
         self.run_id = str(uuid.uuid4())
         self._model_step_errors = []
         (ROOT / "logs").mkdir(exist_ok=True)
@@ -34,6 +36,7 @@ class RunLog:
         record = dict(
             ts=datetime.now(timezone.utc).isoformat(), run_id=self.run_id,
             event=event, tool=tool, args=args, ok=ok, model=self.model,
+            condition=self.condition,
             duration_ms=round(duration_ms, 2), **data,
         )
         with self.path.open("a", encoding="utf-8") as stream:
@@ -43,11 +46,13 @@ class RunLog:
 def main():
     load_dotenv(ROOT / ".env", override=False)
     model = os.environ.get("MODEL", "")
-    log = RunLog(model)
+    condition = os.environ.get("CONDITION")
+    log = RunLog(model, condition)
     started = time.perf_counter()
     task = " ".join(sys.argv[1:]).strip()
     log.write("user_task", task=task)
     try:
+        executor = ToolExecutor(condition, log, auto_approve=os.environ.get("AUTO_APPROVE") == "1")
         if not task:
             raise ValueError('Usage: python -m agent "your calendar question"')
         required = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
@@ -56,8 +61,8 @@ def main():
             raise ValueError("Missing configuration: " + ", ".join(missing))
         with OpenAI(base_url=os.environ["OPENAI_BASE_URL"],
                     api_key=os.environ["OPENAI_API_KEY"], timeout=45, max_retries=0) as client:
-            tools = available_tools(os.environ["DATA_BASE_URL"])
-            print(run_agent(client, model, task, tools, log))
+            tools = available_tools(os.environ["DATA_BASE_URL"], ROOT / "var" / "calendar.jsonl")
+            print(run_agent(client, model, task, tools, log, executor))
         return 0
     except Exception as exc:
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__

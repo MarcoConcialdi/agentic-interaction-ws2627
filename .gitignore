@@ -3,6 +3,7 @@
 !.env.example
 .venv/
 logs/
+var/
 __pycache__/
 *.py[cod]
 .DS_Store

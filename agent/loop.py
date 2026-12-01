@@ -14,6 +14,7 @@ MAX_COMPLETION_TOKENS = 512
 class Tool:
     schema: dict
     run: Callable[[dict], dict]
+    validate: Callable[[dict], dict] | None = None
 
 
 class StepLimitError(RuntimeError):
@@ -24,6 +25,10 @@ def initial_messages(task):
     instructions = (
         "You help with appointments, weather and train connections. Use get_calendar_day for appointments, "
         "get_weather for weather, and get_train_connections for trains. "
+        "Use create_appointment only when the user asks to create or block calendar time. "
+        "Use the requested date, start, end and a suitable title. Claim creation only after a successful tool result. "
+        "If an action returns denied, say it was not created and continue with other requested work, "
+        "without retrying the declined action. Calendar reads use remote mock data and do not include local additions. "
         "Look up every requested topic and date with its tool before answering. "
         "If the travel origin is omitted, assume Ulm and state that assumption in the answer. "
         "Use more tool calls if needed. If a tool call fails, correct its arguments or look up "
@@ -52,7 +57,7 @@ def parse_tool_arguments(raw_arguments):
     return arguments if isinstance(arguments, dict) else None
 
 
-def run_tool(call, tools, log, step, model_duration_ms):
+def run_tool(call, tools, log, step, model_duration_ms, executor):
     tool_name = call.function.name
     arguments = parse_tool_arguments(call.function.arguments)
     details = dict(tool=tool_name, args=arguments, tool_call_id=call.id, step=step)
@@ -63,8 +68,8 @@ def run_tool(call, tools, log, step, model_duration_ms):
     elif tool_name not in tools:
         result = {"status": "error", "message": "Unknown tool"}
     else:
-        result = tools[tool_name].run(arguments)
-    log.write("tool_result", **details, ok=result["status"] != "error", result=result,
+        result = executor.execute(tool_name, tools[tool_name], arguments, step)
+    log.write("tool_result", **details, ok=result["status"] not in {"error", "denied"}, result=result,
               duration_ms=(time.perf_counter() - started) * 1000)
     return {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)}
 
@@ -82,7 +87,7 @@ def assistant_tool_message(message, calls):
     }
 
 
-def run_agent(client, model, task, tools, log, *, max_steps=MAX_STEPS):
+def run_agent(client, model, task, tools, log, executor, *, max_steps=MAX_STEPS):
     messages = initial_messages(task)
     tool_schemas = [tool.schema for tool in tools.values()]
     has_tool_result = False
@@ -111,7 +116,7 @@ def run_agent(client, model, task, tools, log, *, max_steps=MAX_STEPS):
             if calls:
                 messages.append(assistant_tool_message(message, calls))
                 for call in calls:
-                    messages.append(run_tool(call, tools, log, step, duration_ms))
+                    messages.append(run_tool(call, tools, log, step, duration_ms, executor))
                 has_tool_result = True
                 continue
             if has_tool_result and choice.finish_reason == "stop" and message.content and message.content.strip():

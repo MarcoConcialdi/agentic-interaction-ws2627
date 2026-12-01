@@ -78,7 +78,8 @@ class CalendarTests(unittest.TestCase):
 
 
 class AgentCliTests(unittest.TestCase):
-    def run_cli(self, replies, calendar_responses, task="What is on my calendar?"):
+    def run_cli(self, replies, calendar_responses, task="What is on my calendar?", *,
+                condition="direct", approval_input="", auto_approve=False):
         client = Mock()
         requests = []
         responses = iter(replies)
@@ -96,11 +97,17 @@ class AgentCliTests(unittest.TestCase):
             "OPENAI_BASE_URL": "https://model.example.test/v1", "MODEL": "test-model",
             "OPENAI_API_KEY": "test-key", "DATA_BASE_URL": "https://calendar.example.test/v1",
         }
+        if condition is not None:
+            environment["CONDITION"] = condition
+        if auto_approve:
+            environment["AUTO_APPROVE"] = "1"
+        input_stream = io.StringIO(approval_input) if isinstance(approval_input, str) else approval_input
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(cli, "ROOT", Path(directory)),
             patch.object(cli.sys, "argv", ["agent", task]),
             patch.dict(os.environ, environment, clear=True),
+            patch.object(cli.sys, "stdin", input_stream),
             patch.object(cli, "OpenAI") as openai,
             patch.object(calendar_tool, "urlopen", side_effect=calendar_responses) as fetch,
             patch.object(data_source, "urlopen", fetch),
@@ -111,8 +118,11 @@ class AgentCliTests(unittest.TestCase):
             exit_code = cli.main()
             (log_path,) = (Path(directory) / "logs").glob("*.jsonl")
             log = [json.loads(line) for line in log_path.read_text().splitlines()]
+            calendar_path = Path(directory) / "var" / "calendar.jsonl"
+            appointments = [json.loads(line) for line in calendar_path.read_text().splitlines()] if calendar_path.exists() else []
         return SimpleNamespace(exit_code=exit_code, stdout=stdout.getvalue(), stderr=stderr.getvalue(),
-                               log=log, requests=requests, fetch=fetch)
+                               log=log, requests=requests, fetch=fetch, appointments=appointments,
+                               input_stream=input_stream)
 
     def test_two_dates_across_multiple_model_steps(self):
         result = self.run_cli([
@@ -139,6 +149,16 @@ class AgentCliTests(unittest.TestCase):
         self.assertTrue(all(fields <= row.keys() for row in result.log))
         self.assertEqual(len({row["run_id"] for row in result.log}), 1)
         self.assertEqual(result.log[-1]["step"], 3)
+
+    def test_missing_calendar_day_finishes_normally(self):
+        missing = HTTPError("https://calendar.example.test", 404, "No data", {}, None)
+        result = self.run_cli([
+            model_reply(calendar_call("missing", '{"date":"2026-12-01"}')),
+            model_reply(text="No calendar data is available for that date."),
+        ], [missing])
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.log[-1]["event"], "final")
+        self.assertEqual(next(row["result"]["status"] for row in result.log if row["event"] == "tool_result"), "no_data")
 
     def test_failed_tool_call_is_returned_and_remaining_calls_continue(self):
         result = self.run_cli([
@@ -231,7 +251,7 @@ class AgentCliTests(unittest.TestCase):
             "https://calendar.example.test/v1/weather/muenchen/2026-10-29.json",
         ])
         schema_names = [schema["function"]["name"] for schema in result.requests[0]["tools"]]
-        self.assertEqual(set(schema_names), {"get_calendar_day", "get_weather", "get_train_connections"})
+        self.assertEqual(set(schema_names), {"get_calendar_day", "get_weather", "get_train_connections", "create_appointment"})
         tool_messages = [message for message in result.requests[-1]["messages"] if message["role"] == "tool"]
         self.assertEqual([message["tool_call_id"] for message in tool_messages], ["train", "weather"])
         self.assertEqual([json.loads(message["content"])["status"] for message in tool_messages], ["ok", "ok"])
