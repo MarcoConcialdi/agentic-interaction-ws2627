@@ -150,8 +150,7 @@ configuration and requested actions during quiet hours:
 python tests/check_trigger_cli.py --data-dir /tmp/agentic-data-ue06/v1
 ```
 
-It uses a local model fixture and no provider quota. For a detailed code and
-Python syntax walkthrough, see [the presentation guide](UE05_UE06_PRESENTATION.md).
+It uses a local model fixture and no provider quota.
 
 ## How it works
 

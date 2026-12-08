@@ -7,3 +7,5 @@ var/
 __pycache__/
 *.py[cod]
 .DS_Store
+UE*_WORK_LOG.md
+UE*_PRESENTATION.md
