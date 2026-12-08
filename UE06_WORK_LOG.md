@@ -29,7 +29,7 @@
 - [x] README shows inside/outside quiet hours and local-data testing.
 - [x] UE05's full rubric and earlier exercises still pass in both conditions.
 - [x] Presentation guide explains real Python syntax, important lines, control flow and design choices with diagrams.
-- [ ] Commit, push and exact remote-main hash verification complete repository delivery.
+- [x] Commit, push and exact remote-main hash verification complete repository delivery.
 
 ## Verification evidence
 
@@ -107,4 +107,4 @@
 
 ## Repository delivery
 
-Commit and push are authorized. Final delivery checks will verify the exact remote main hash and clean active checkout after the final live recheck.
+Implementation commit `238318e25306cf5c2e9d4c17d9a307f267b73440` was pushed to `origin/main`. A subsequent `git ls-remote --exit-code origin refs/heads/main` returned that exact hash, matching local HEAD; the active checkout was clean. This documentation follow-up records the verified delivery and adds presentation notes without changing tested source or tests.

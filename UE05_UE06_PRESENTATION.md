@@ -116,6 +116,10 @@ The mode is read from the environment and validated in the executor constructor.
 
 The `except` block handles input errors and interruption as denial. The conditional expression selecting `approval_granted` or `approval_denied` records the actual decision. With `AUTO_APPROVE=1`, an earlier branch sets `approved=True` without reading stdin, while retaining the preview plan and approval events.
 
+The required lecture reflection is also documented in the README. G9 (Support efficient correction) is violated because the binary dialog offers no inline editing of an incorrect date, time or title. G15 (Encourage granular feedback) is underserved because a rejection does not identify which field was wrong. The exercise requires the binary approval mechanism, while this reflection explains its interaction-design limitations.
+
+In the live paired runs, the captured initial model requests matched exactly. Response wording varied between some runs. The controlled difference between conditions remains the Python approval step; the implementation does not insert a different instruction into the model prompt.
+
 ## 4. The actual write
 
 [agent/appointment_tool.py, lines 50–59](agent/appointment_tool.py#L50)
