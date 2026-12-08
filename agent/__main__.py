@@ -9,17 +9,21 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from .context import read_context
 from .execution import ToolExecutor
 from .loop import StepLimitError, run_agent
 from .tools import available_tools
+from .travel_planning import plan_travel, restrict_to_plan, travel_task
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 class RunLog:
-    def __init__(self, model, condition=None):
+    def __init__(self, model, condition=None, origin="requested"):
         self.model = model
         self.condition = condition
+        self.origin = origin
+        self.signal = None
         self.run_id = str(uuid.uuid4())
         self._model_step_errors = []
         (ROOT / "logs").mkdir(exist_ok=True)
@@ -37,6 +41,7 @@ class RunLog:
             ts=datetime.now(timezone.utc).isoformat(), run_id=self.run_id,
             event=event, tool=tool, args=args, ok=ok, model=self.model,
             condition=self.condition,
+            origin=self.origin, signal=self.signal,
             duration_ms=round(duration_ms, 2), **data,
         )
         with self.path.open("a", encoding="utf-8") as stream:
@@ -47,22 +52,55 @@ def main():
     load_dotenv(ROOT / ".env", override=False)
     model = os.environ.get("MODEL", "")
     condition = os.environ.get("CONDITION")
-    log = RunLog(model, condition)
+    arguments = sys.argv[1:]
+    triggered = arguments == ["--trigger"]
+    log = RunLog(model, condition, "triggered" if "--trigger" in arguments else "requested")
     started = time.perf_counter()
-    task = " ".join(sys.argv[1:]).strip()
-    log.write("user_task", task=task)
+    task = " ".join(arguments).strip()
+    if not triggered:
+        log.write("user_task", task=task)
     try:
         executor = ToolExecutor(condition, log, auto_approve=os.environ.get("AUTO_APPROVE") == "1")
-        if not task:
-            raise ValueError('Usage: python -m agent "your calendar question"')
+        if not task or ("--trigger" in arguments and not triggered):
+            raise ValueError('Usage: python -m agent "your task" OR python -m agent --trigger')
         required = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
         missing = [name for name in required if not os.environ.get(name, "").strip()]
         if missing:
             raise ValueError("Missing configuration: " + ", ".join(missing))
+        base_url = os.environ["DATA_BASE_URL"]
+        context = read_context(base_url, os.environ.get("NOW"))
+        appointment = None
+        if triggered:
+            log.signal = next((signal for signal in context.signals if signal["type"] == "travel_time"),
+                              context.signals[0] if context.signals else None)
+            log.write("trigger", now=context.now.isoformat(timespec="minutes"),
+                      quiet_hours=[context.quiet_start.isoformat(timespec="minutes"),
+                                   context.quiet_end.isoformat(timespec="minutes")])
+            reason, answer = "", ""
+            if context.in_quiet_hours():
+                reason, answer = "quiet_hours", "No action: the current context time is within quiet hours."
+            elif log.signal is None:
+                reason, answer = "no_signal", "No action: the context contains no signal."
+            elif log.signal["type"] != "travel_time":
+                reason, answer = "unsupported_signal", "No action: this signal type is not supported."
+            else:
+                appointment, explanation = plan_travel(base_url, context)
+                log.write("trigger_plan", appointment=appointment, explanation=explanation)
+                if appointment is None:
+                    reason, answer = "no_feasible_solution", explanation
+                else:
+                    task = travel_task(appointment, log.signal)
+            if reason:
+                log.write("final", step=0, reason=reason, answer=answer,
+                          duration_ms=(time.perf_counter() - started) * 1000)
+                print(answer)
+                return 0
         with OpenAI(base_url=os.environ["OPENAI_BASE_URL"],
                     api_key=os.environ["OPENAI_API_KEY"], timeout=45, max_retries=0) as client:
-            tools = available_tools(os.environ["DATA_BASE_URL"], ROOT / "var" / "calendar.jsonl")
-            print(run_agent(client, model, task, tools, log, executor))
+            tools = available_tools(base_url, ROOT / "var" / "calendar.jsonl")
+            if appointment is not None:
+                tools["create_appointment"] = restrict_to_plan(tools["create_appointment"], appointment)
+            print(run_agent(client, model, task, tools, log, executor, now=context.now))
         return 0
     except Exception as exc:
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__

@@ -79,7 +79,7 @@ class CalendarTests(unittest.TestCase):
 
 class AgentCliTests(unittest.TestCase):
     def run_cli(self, replies, calendar_responses, task="What is on my calendar?", *,
-                condition="direct", approval_input="", auto_approve=False):
+                condition="direct", approval_input="", auto_approve=False, context=None, now=None):
         client = Mock()
         requests = []
         responses = iter(replies)
@@ -101,6 +101,11 @@ class AgentCliTests(unittest.TestCase):
             environment["CONDITION"] = condition
         if auto_approve:
             environment["AUTO_APPROVE"] = "1"
+        if now is not None:
+            environment["NOW"] = now
+        if context is None:
+            context = {"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"],
+                       "home": "Ulm", "signals": []}
         input_stream = io.StringIO(approval_input) if isinstance(approval_input, str) else approval_input
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -109,6 +114,7 @@ class AgentCliTests(unittest.TestCase):
             patch.dict(os.environ, environment, clear=True),
             patch.object(cli.sys, "stdin", input_stream),
             patch.object(cli, "OpenAI") as openai,
+            patch("agent.context.read_json", return_value={"status": "ok", "data": context}) as context_fetch,
             patch.object(calendar_tool, "urlopen", side_effect=calendar_responses) as fetch,
             patch.object(data_source, "urlopen", fetch),
             redirect_stdout(stdout),
@@ -122,7 +128,7 @@ class AgentCliTests(unittest.TestCase):
             appointments = [json.loads(line) for line in calendar_path.read_text().splitlines()] if calendar_path.exists() else []
         return SimpleNamespace(exit_code=exit_code, stdout=stdout.getvalue(), stderr=stderr.getvalue(),
                                log=log, requests=requests, fetch=fetch, appointments=appointments,
-                               input_stream=input_stream)
+                               input_stream=input_stream, context_fetch=context_fetch)
 
     def test_two_dates_across_multiple_model_steps(self):
         result = self.run_cli([

@@ -1,4 +1,4 @@
-# Agent — Exercise 5
+# Agent — Exercise 6
 
 Python 3.11+ assistant for calendar appointments, weather, and train connections
 using an OpenAI-compatible Chat Completions API.
@@ -69,6 +69,90 @@ an existing day whose `events` list is empty. Weather and train data are
 available only for selected dates. If a travel question omits its origin,
 the model is instructed to assume Ulm and say so in the answer.
 
+## Context trigger (Exercise 6)
+
+Run once without supplying a task:
+
+```bash
+CONDITION=direct python -m agent --trigger
+```
+
+Every valid invocation, including a requested task, reads `context.json` from
+`DATA_BASE_URL`. Its `now` is the simulated current time; the host clock is
+used only for runtime timestamps. `NOW` can replace the context time using
+the same `YYYY-MM-DDTHH:MM` format:
+
+```bash
+NOW=2026-10-29T07:20 CONDITION=direct python -m agent --trigger
+NOW=2026-10-29T23:10 CONDITION=direct python -m agent --trigger
+```
+
+The first example is outside the mock quiet hours, the second is inside.
+Quiet hours start at 22:00 inclusive and end at 07:00 exclusive. Intervals
+crossing midnight and daytime intervals work; equal boundaries mean an
+all-day quiet period. Python decides whether to stop for quiet hours or no
+signal before any model request, calendar lookup, approval or write. The
+reason goes to stdout and the run exits normally. Quiet-hour suppression
+applies to proactive triggers; an explicitly requested task still runs.
+
+The supplied `travel_time` signal concerns a trip from Ulm to Munich. Python
+checks the actual calendar and listed trains for the first transfer between
+consecutive appointments in different cities. Campus room IDs such as
+`O27/3302` use `context.home`; `online` does not establish a travel destination.
+A train must depart after the preceding appointment and no earlier than
+`now`, arrive by the following appointment, and overlap no calendar event.
+Missing data, ambiguous locations or an all-day appointment prevent a
+booking. Existing appointments are never moved.
+
+The original mock day has a standup ending at 10:00 and a Munich appointment
+at 11:00. No listed train fits that gap, so the correct result is a reason
+and no creation. A trigger does not guarantee that an action will be feasible.
+
+For a feasible plan, the existing model loop receives a generated creation
+task. A Python validator permits only the exact checked appointment and at
+most one successful creation in that run. Both conditions use the same
+prompt, schemas, model and handler. `CONDITION=preview` asks first;
+`CONDITION=direct` executes immediately. Rejection, EOF and automatic approval
+retain the Exercise 5 behavior. Other signal types are reported as unsupported.
+There is no background service and no polling loop.
+
+Each log record includes `origin` (`requested` or `triggered`) and `signal`
+(the selected signal object, or `null`), alongside `condition`. A triggered
+run records `trigger`, `trigger_plan` when planning is reached, and a closing
+`final` or `error`. Quiet/no-signal/infeasible runs use no model calls.
+
+### Local mock data and no-signal test
+
+Start a local copy of the official data in a separate terminal:
+
+```bash
+git clone https://github.com/jhbelz/agentic-interaction-data.git /tmp/agentic-data-ue06
+python -m http.server 8000 --directory /tmp/agentic-data-ue06
+```
+
+Edit `/tmp/agentic-data-ue06/v1/context.json` so that `signals` is `[]`. Then,
+from this agent repository, run:
+
+```bash
+DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger
+```
+
+It prints the no-signal reason and creates nothing. The HTTP server serves
+the test data; the agent itself still runs once and exits. Restore the local
+context from Git before testing the original signal again.
+
+The subprocess audit automates this case and a feasible variant using a
+temporary copy of the official data, with a matching earlier standup and
+signal note. It also tests preview, denial, EOF, automatic approval, invalid
+configuration and requested actions during quiet hours:
+
+```bash
+python tests/check_trigger_cli.py --data-dir /tmp/agentic-data-ue06/v1
+```
+
+It uses a local model fixture and no provider quota. For a detailed code and
+Python syntax walkthrough, see [the presentation guide](UE05_UE06_PRESENTATION.md).
+
 ## How it works
 
 1. `agent/__main__.py` loads configuration and opens the run log.
@@ -118,7 +202,7 @@ Each invocation writes `logs/<run_id>.jsonl`. Each line contains `ts` (UTC ISO
 8601), `run_id`, `event`, `tool`, `args`, `ok`, `model`, `duration_ms`, and
 `condition`. A configuration-error event records the supplied condition,
 including `null` when it was missing.
-`user_task` starts a run. `tool_call` and `tool_result` record the lookup and
+`user_task` starts a requested run. `tool_call` and `tool_result` record the lookup and
 its outcome. `final` or `error` closes the run, with `reason: "step_limit"` on
 exhaustion. The closing entry includes `model_step_errors` when the loop
 encountered recoverable model failures. Each item records the step number,

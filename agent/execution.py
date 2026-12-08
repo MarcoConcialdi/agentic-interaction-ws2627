@@ -24,10 +24,10 @@ class ToolExecutor:
 
         action = name + " " + json.dumps(arguments, ensure_ascii=False, sort_keys=True)
         if action in self._denied_actions:
-            return {"status": "denied", "message": "This action was already declined. Do not retry it."}
+            return {"status": "denied", "message": "The user did not approve this action. Do not retry it."}
         if self.condition == "preview" and not self.request_approval(name, arguments, step, action):
             self._denied_actions.add(action)
-            return {"status": "denied", "message": "The action was declined and was not executed. Continue without retrying it."}
+            return {"status": "denied", "message": "The user did not approve this action. Nothing was executed. Continue without retrying it."}
 
         result = tool.run(arguments)
         report = "Executed " if result["status"] == "ok" else "Failed "

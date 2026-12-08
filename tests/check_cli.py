@@ -47,7 +47,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.reads.append(self.path)
-        if "/calendar/" in self.path:
+        if self.path.endswith("/context.json"):
+            self.send_json(200, {"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"],
+                                 "home": "Ulm", "signals": []})
+        elif "/calendar/" in self.path:
             self.send_json(200, {"events": []})
         elif "/weather/" in self.path:
             self.send_json(200, {"temp_c": 8, "condition": "Schauer", "rain_probability": 0.6})
