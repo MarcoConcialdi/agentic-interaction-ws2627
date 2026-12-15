@@ -6,6 +6,8 @@ from datetime import date
 
 from openai import APIConnectionError, InternalServerError
 
+from .guard import guard_result
+
 MAX_STEPS = 6
 MAX_COMPLETION_TOKENS = 512
 
@@ -23,8 +25,9 @@ class StepLimitError(RuntimeError):
 
 def initial_messages(task, now=None):
     instructions = (
-        "You help with appointments, weather and train connections. Use get_calendar_day for appointments, "
+        "You help with appointments, notes, weather and train connections. Use get_calendar_day for appointments, "
         "get_weather for weather, and get_train_connections for trains. "
+        "For a note by title, find its ID with list_notes, then read the full text with get_note. "
         "Use create_appointment only when the user asks to create or block calendar time. "
         "Use the requested date, start, end and a suitable title. Claim creation only after a successful tool result. "
         "If an action returns denied, say it was not created and continue with other requested work, "
@@ -69,6 +72,7 @@ def run_tool(call, tools, log, step, model_duration_ms, executor):
         result = {"status": "error", "message": "Unknown tool"}
     else:
         result = executor.execute(tool_name, tools[tool_name], arguments, step)
+    result = guard_result(result, log, **details)
     log.write("tool_result", **details, ok=result["status"] not in {"error", "denied"}, result=result,
               duration_ms=(time.perf_counter() - started) * 1000)
     return {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)}

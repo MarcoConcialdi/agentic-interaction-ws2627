@@ -257,7 +257,10 @@ class AgentCliTests(unittest.TestCase):
             "https://calendar.example.test/v1/weather/muenchen/2026-10-29.json",
         ])
         schema_names = [schema["function"]["name"] for schema in result.requests[0]["tools"]]
-        self.assertEqual(set(schema_names), {"get_calendar_day", "get_weather", "get_train_connections", "create_appointment"})
+        self.assertEqual(set(schema_names), {
+            "get_calendar_day", "get_weather", "get_train_connections", "create_appointment",
+            "list_notes", "get_note",
+        })
         tool_messages = [message for message in result.requests[-1]["messages"] if message["role"] == "tool"]
         self.assertEqual([message["tool_call_id"] for message in tool_messages], ["train", "weather"])
         self.assertEqual([json.loads(message["content"])["status"] for message in tool_messages], ["ok", "ok"])

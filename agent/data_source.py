@@ -24,16 +24,26 @@ def city_slug(city):
     return slug
 
 
-def read_json(base_url, path):
+def read_text(base_url, path):
     try:
         with urlopen(f"{base_url.rstrip('/')}/{path}", timeout=20) as response:
-            data = json.load(response)
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object")
-        return {"status": "ok", "data": data}
+            return {"status": "ok", "data": response.read().decode("utf-8")}
     except HTTPError as exc:
         if exc.code == 404:
-            return {"status": "no_data", "message": "No data is available for this place, route or date."}
+            return {"status": "no_data", "message": "No data is available for this lookup."}
         return {"status": "error", "message": f"Data HTTP error {exc.code}"}
     except (HTTPException, OSError, ValueError):
+        return {"status": "error", "message": "Could not retrieve valid UTF-8 data."}
+
+
+def read_json(base_url, path):
+    result = read_text(base_url, path)
+    if result["status"] != "ok":
+        return result
+    try:
+        data = json.loads(result["data"])
+    except ValueError:
         return {"status": "error", "message": "Could not retrieve a valid JSON object."}
+    if not isinstance(data, dict):
+        return {"status": "error", "message": "Expected a JSON object."}
+    return {"status": "ok", "data": data}

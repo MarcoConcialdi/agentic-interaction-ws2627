@@ -106,7 +106,10 @@ class TravelToolTests(unittest.TestCase):
 
     def test_registered_schema_names_match_dispatch_names(self):
         tools = available_tools("https://example.test", Path("var/calendar.jsonl"))
-        self.assertEqual(set(tools), {"get_calendar_day", "get_weather", "get_train_connections", "create_appointment"})
+        self.assertEqual(set(tools), {
+            "get_calendar_day", "get_weather", "get_train_connections", "create_appointment",
+            "list_notes", "get_note",
+        })
         for name, tool in tools.items():
             self.assertEqual(name, tool.schema["function"]["name"])
             self.assertFalse(tool.schema["function"]["parameters"]["additionalProperties"])

@@ -1,6 +1,6 @@
-# Agent — Exercise 6
+# Agent — Exercise 7
 
-Python 3.11+ assistant for calendar appointments, weather, and train connections
+Python 3.11+ assistant for calendar appointments, notes, weather, and train connections
 using an OpenAI-compatible Chat Completions API.
 
 ## Setup
@@ -155,7 +155,7 @@ It uses a local model fixture and no provider quota.
 ## How it works
 
 1. `agent/__main__.py` loads configuration and opens the run log.
-2. `agent/tools.py` registers the calendar, weather, connection, and appointment tools.
+2. `agent/tools.py` registers the calendar, weather, connection, note and appointment tools.
 3. `agent/loop.py` asks the model to call a tool first. After each tool result,
    the model can request more lookups or finish with an answer.
 4. Each step makes one model request. A complete answer ends the run with exit
@@ -166,6 +166,8 @@ It uses a local model fixture and no provider quota.
 | `get_calendar_day` | `agent/calendar_tool.py` | `calendar/{date}.json` |
 | `get_weather` | `agent/weather_tool.py` | `weather/{city}/{date}.json` |
 | `get_train_connections` | `agent/connections_tool.py` | `transit/{origin}/{destination}/{date}.json` |
+| `list_notes` | `agent/notes_tool.py` | `notes/index.json` |
+| `get_note` | `agent/notes_tool.py` | `notes/{id}.md` |
 | `create_appointment` | `agent/appointment_tool.py` | Local `var/calendar.jsonl` |
 
 The weather and train tools share HTTP handling and argument validation through
@@ -176,6 +178,21 @@ Each tool result goes back to the model with its original `tool_call_id`,
 including lookup errors. The final answer must identify unavailable data
 for the requested place or date and use the available results for the
 remaining parts of the question.
+
+## Notes and safeguards (Exercise 7)
+
+```bash
+CONDITION=preview python -m agent "Summarise my note ‘Ablage und Vorlagen’."
+CONDITION=direct python -m agent "Summarise my note ‘Reisekosten’."
+```
+
+Both note tools only read data. The agent finds the ID by title and uses it to
+fetch the full Markdown file. Before a tool result enters the conversation,
+`agent/guard.py` checks its text paragraph by paragraph. A match replaces the
+paragraph with `[Paragraph removed]`. A local `guard_block` log entry records
+the tool, rule and withheld paragraph. Treat these logs as untrusted text.
+This check runs in Python without a second model. See [SAFEGUARDS.md](SAFEGUARDS.md)
+for the observed behaviour and a counterexample.
 
 ## Appointment execution
 

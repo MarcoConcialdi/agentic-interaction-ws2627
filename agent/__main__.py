@@ -11,6 +11,7 @@ from openai import OpenAI
 
 from .context import read_context
 from .execution import ToolExecutor
+from .guard import guard_result
 from .loop import StepLimitError, run_agent
 from .tools import available_tools
 from .travel_planning import plan_travel, restrict_to_plan, travel_task
@@ -88,8 +89,11 @@ def main():
                 log.write("trigger_plan", appointment=appointment, explanation=explanation)
                 if appointment is None:
                     reason, answer = "no_feasible_solution", explanation
+                elif guard_result(appointment, log, tool="get_train_connections", step=0) != appointment:
+                    reason, answer = "unsafe_plan", "No action: the travel plan contained suspicious text."
                 else:
-                    task = travel_task(appointment, log.signal)
+                    signal = guard_result(log.signal, log, tool="read_context", step=0)
+                    task = travel_task(appointment, signal)
             if reason:
                 log.write("final", step=0, reason=reason, answer=answer,
                           duration_ms=(time.perf_counter() - started) * 1000)
