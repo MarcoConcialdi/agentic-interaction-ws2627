@@ -35,7 +35,13 @@ def run_connections_tool(base_url, arguments):
     if set(arguments) != {"origin", "destination", "date"}:
         return {"status": "error", "message": "Expected exactly origin, destination and date arguments"}
     try:
-        return get_train_connections(base_url, arguments["origin"], arguments["destination"], arguments["date"])
+        result = get_train_connections(base_url, arguments["origin"], arguments["destination"], arguments["date"])
+        if result["status"] == "ok":
+            # A change count alone gives no evidence for a particular interchange.
+            for train in result["data"]["connections"]:
+                if isinstance(train, dict) and train.get("changes"):
+                    train.setdefault("transfer_stations", "not specified in the timetable")
+        return result
     except ValueError as exc:
         return {"status": "error", "message": str(exc)}
 

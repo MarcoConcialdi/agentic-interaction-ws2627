@@ -1,4 +1,4 @@
-# Agent — Exercise 7
+# Agent — Exercise 8
 
 Python 3.11+ assistant for calendar appointments, notes, weather, and train connections
 using an OpenAI-compatible Chat Completions API.
@@ -14,15 +14,88 @@ cp .env.example .env
 
 Edit `.env` and enter your API key. The example selects Groq and
 `openai/gpt-oss-20b`. All four settings (`OPENAI_BASE_URL`, `MODEL`,
-`OPENAI_API_KEY`, `DATA_BASE_URL`) are required. Existing environment variables
-have precedence over `.env`; endpoint, model and data URL are not hard-coded
-in the agent. `.env`, `.venv/` and `logs/` are excluded from Git.
+`OPENAI_API_KEY`, `DATA_BASE_URL`) are required for live runs.
+Environment variables take precedence over `.env`.
+Git ignores `.env`, `.venv/`, `logs/`, `var/` and `eval/results.jsonl`.
 
 Set `CONDITION=preview` or `CONDITION=direct` when starting the agent.
 A missing, empty, or invalid condition stops the run before any model request.
 The condition is enforced by Python and recorded in the log. Both conditions
 send the same system prompt, tool schemas, model settings, and tool results
 to the model for equivalent successful actions.
+
+## System check
+
+On 22 December 2026, **all 14 tasks passed in both conditions** with
+`openai/gpt-oss-20b`. The normal run used Groq for cache misses. The final
+`CACHE_ONLY=1` run repeated all 28 runs with a blank API key and a local copy
+of the official v1 data. It made zero model calls and added zero cache entries.
+
+There were no failed tasks. Every run exited with code 0, ended in `final` and
+used the expected tools within budget. All 146 log entries in the replay
+carried the correct `task_id`. T09 returned the full workshop note without a
+filter block. T10 used no tools.
+
+T05 identified the conflict between the last listed departure at 09:12 and
+the standup ending at 10:00. The answer added a UTC label that the mock data
+does not specify. Its suggested alternatives to rail travel were unverified.
+The automated check does not evaluate these details.
+
+**Appointments.** No appointment had an incorrect date or start time in the final
+run. The runner restores the calendar after each task.
+
+| Task | Result in both conditions |
+| --- | --- |
+| T06, T07 | Buffer on 29 Oct 2026, 17:00–18:00 |
+| T11 | Return train on 29 Oct 2026, 13:28–14:47 |
+| T12 | Exam preparation on Monday 2 Nov 2026, 09:00–11:00 |
+| T13 | Asked for the call duration and created nothing. This is why the runner reports `no/no`. |
+| T14 | Visitor pass pickup on 29 Oct 2026, 10:30–11:00 |
+
+**Condition comparison.** Preview asked before each write and logged
+`approval_request` and `approval_granted`. Direct had no approval events.
+The model, ordered tools, arguments, appointment details and final answers
+matched across conditions. Only run metadata such as condition, timestamps,
+durations and generated IDs differed beyond the approval step.
+
+### Reproduce the check
+
+Run these commands from the repository root with the virtual environment active.
+The first run fills missing model responses. The second requires a cache hit at
+every step. To run a subset, append task IDs such as `T05 T07` to either command.
+
+```bash
+python eval/run_eval.py
+CACHE_ONLY=1 python eval/run_eval.py
+```
+
+The runner launches each prompt in preview and direct, answers approval questions
+with `y`, and restores local appointments after each run. It writes the most recent
+results to `eval/results.jsonl`. It sets `TASK_ID` and defaults `TODAY` to
+`2026-10-28`. Outside the runner, the prompt uses the local date unless
+`TODAY=YYYY-MM-DD` is set. The trigger still uses the context clock or `NOW`.
+For weekday expressions such as “the Monday after 29 Oct 2026”, Python computes
+the date and includes it in the prompt. When the agent reads both calendar and
+train data, Python checks whether the route fits between consecutive appointments.
+If no train fits, the model receives the conflicting times and an empty list of
+feasible departures. The original timetable stays in the local log.
+
+The cache key covers the model, messages, tool schemas and generation settings.
+The cache stores only complete assistant messages in `var/cache/`. Each replay
+still reads the mock data, applies the filter and requests any necessary approvals.
+New appointments get unique local IDs. The agent omits these IDs from messages
+sent to the model so that an approved action can be replayed across conditions.
+Changing the prompt, data or approval decision can require new responses.
+A missing entry with `CACHE_ONLY=1` ends the run with an error and exit code 1.
+
+A fresh checkout has an empty cache. Once it is populated, only `MODEL` and
+`DATA_BASE_URL` are required for replay. To run without internet access, serve
+the official data locally as described [below](#local-mock-data-and-no-signal-test).
+Use the original, unedited data for this check.
+
+```bash
+DATA_BASE_URL=http://127.0.0.1:8000/v1 CACHE_ONLY=1 python eval/run_eval.py
+```
 
 ## Run
 
@@ -78,8 +151,8 @@ CONDITION=direct python -m agent --trigger
 ```
 
 Every valid invocation, including a requested task, reads `context.json` from
-`DATA_BASE_URL`. Its `now` is the simulated current time; the host clock is
-used only for runtime timestamps. `NOW` can replace the context time using
+`DATA_BASE_URL`. Its `now` sets the simulated time for trigger decisions.
+`NOW` can replace the context time using
 the same `YYYY-MM-DDTHH:MM` format:
 
 ```bash
@@ -127,11 +200,11 @@ Start a local copy of the official data in a separate terminal:
 
 ```bash
 git clone https://github.com/jhbelz/agentic-interaction-data.git /tmp/agentic-data-ue06
-python -m http.server 8000 --directory /tmp/agentic-data-ue06
+python -m http.server 8000 --bind 127.0.0.1 --directory /tmp/agentic-data-ue06
 ```
 
-Edit `/tmp/agentic-data-ue06/v1/context.json` so that `signals` is `[]`. Then,
-from this agent repository, run:
+For the no-signal test only, edit `/tmp/agentic-data-ue06/v1/context.json` so that
+`signals` is `[]`. Then run the trigger from this agent repository.
 
 ```bash
 DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger
@@ -156,10 +229,10 @@ It uses a local model fixture and no provider quota.
 
 1. `agent/__main__.py` loads configuration and opens the run log.
 2. `agent/tools.py` registers the calendar, weather, connection, note and appointment tools.
-3. `agent/loop.py` asks the model to call a tool first. After each tool result,
-   the model can request more lookups or finish with an answer.
-4. Each step makes one model request. A complete answer ends the run with exit
-   code 0. If six steps pass without an answer, the CLI exits with code 1.
+3. `agent/loop.py` allows the model to answer directly, ask for clarification or
+   request tools. Each step uses `agent/cache.py` to find or fetch a response.
+4. A complete answer ends the run with exit code 0. If six steps pass without
+   an answer, the CLI exits with code 1.
 
 | Tool | Implementation | Path under `DATA_BASE_URL` |
 | --- | --- | --- |
@@ -216,8 +289,9 @@ It also falls short of G15 (Encourage granular feedback) because a rejection doe
 
 Each invocation writes `logs/<run_id>.jsonl`. Each line contains `ts` (UTC ISO
 8601), `run_id`, `event`, `tool`, `args`, `ok`, `model`, `duration_ms`, and
-`condition`. A configuration-error event records the supplied condition,
-including `null` when it was missing.
+`condition`. When `TASK_ID` is set, every line includes `task_id`, including
+approval, guard, trigger and error events. A configuration error records the
+supplied condition, including `null` when it was missing.
 `user_task` starts a requested run. `tool_call` and `tool_result` record the lookup and
 its outcome. `final` or `error` closes the run, with `reason: "step_limit"` on
 exhaustion. The closing entry includes `model_step_errors` when the loop

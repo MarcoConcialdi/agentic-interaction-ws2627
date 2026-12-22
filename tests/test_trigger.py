@@ -1,7 +1,7 @@
 import copy
 import json
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 
 import test_agent as helpers
@@ -246,5 +246,5 @@ class TriggerCliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(len(result.requests), 2)
         self.assertTrue(all(row["origin"] == "requested" and row["signal"] is None for row in result.log))
-        self.assertIn("2026-10-29", result.requests[0]["messages"][0]["content"])
+        self.assertIn(date.today().isoformat(), result.requests[0]["messages"][0]["content"])
         result.context_fetch.assert_called_once_with("https://calendar.example.test/v1", "context.json")

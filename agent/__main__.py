@@ -3,7 +3,8 @@ import os
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class RunLog:
     def __init__(self, model, condition=None, origin="requested"):
         self.model = model
+        self.task_id = os.environ.get("TASK_ID")
         self.condition = condition
         self.origin = origin
         self.signal = None
@@ -45,6 +47,8 @@ class RunLog:
             origin=self.origin, signal=self.signal,
             duration_ms=round(duration_ms, 2), **data,
         )
+        if self.task_id is not None:
+            record["task_id"] = self.task_id
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -64,10 +68,19 @@ def main():
         executor = ToolExecutor(condition, log, auto_approve=os.environ.get("AUTO_APPROVE") == "1")
         if not task or ("--trigger" in arguments and not triggered):
             raise ValueError('Usage: python -m agent "your task" OR python -m agent --trigger')
-        required = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
+        cache_only = os.environ.get("CACHE_ONLY") == "1"
+        required = ("MODEL", "DATA_BASE_URL")
+        if not cache_only:
+            required += ("OPENAI_BASE_URL", "OPENAI_API_KEY")
         missing = [name for name in required if not os.environ.get(name, "").strip()]
         if missing:
             raise ValueError("Missing configuration: " + ", ".join(missing))
+        today = os.environ.get("TODAY", date.today().isoformat())
+        try:
+            if date.fromisoformat(today).isoformat() != today:
+                raise ValueError
+        except ValueError:
+            raise ValueError("TODAY must use YYYY-MM-DD format and be a valid date") from None
         base_url = os.environ["DATA_BASE_URL"]
         context = read_context(base_url, os.environ.get("NOW"))
         appointment = None
@@ -99,12 +112,17 @@ def main():
                           duration_ms=(time.perf_counter() - started) * 1000)
                 print(answer)
                 return 0
-        with OpenAI(base_url=os.environ["OPENAI_BASE_URL"],
-                    api_key=os.environ["OPENAI_API_KEY"], timeout=45, max_retries=0) as client:
-            tools = available_tools(base_url, ROOT / "var" / "calendar.jsonl")
+        provider = nullcontext() if cache_only else OpenAI(
+            base_url=os.environ["OPENAI_BASE_URL"], api_key=os.environ["OPENAI_API_KEY"],
+            # Allow the SDK to honor short Retry-After delays while filling the cache.
+            timeout=45, max_retries=3,
+        )
+        with provider as client:
+            tools = available_tools(base_url, ROOT / "var" / "calendar.jsonl", context.home)
             if appointment is not None:
                 tools["create_appointment"] = restrict_to_plan(tools["create_appointment"], appointment)
-            print(run_agent(client, model, task, tools, log, executor, now=context.now))
+            print(run_agent(client, model, task, tools, log, executor,
+                            today=today, cache_dir=ROOT / "var" / "cache"))
         return 0
     except Exception as exc:
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__

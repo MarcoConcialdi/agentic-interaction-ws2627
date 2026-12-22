@@ -61,18 +61,6 @@ class FixtureHandler(BaseHTTPRequestHandler):
         pass
 
 
-def normalized_requests(requests):
-    requests = copy.deepcopy(requests)
-    for request in requests:
-        for message in request["messages"]:
-            if message["role"] == "tool":
-                result = json.loads(message["content"])
-                if "appointment" in result:
-                    result["appointment"].pop("id")
-                message["content"] = json.dumps(result, sort_keys=True)
-    return requests
-
-
 def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server, tempfile.TemporaryDirectory() as directory:
         server.replies, server.requests, server.reads = deque(), [], []
@@ -85,8 +73,10 @@ def main():
                 f"OPENAI_BASE_URL={base}/v1\nMODEL=test-model\nOPENAI_API_KEY=fixture-only-key\n"
                 f"DATA_BASE_URL={base}/data\n"
             )
+            excluded = {"MODEL", "DATA_BASE_URL", "CONDITION", "AUTO_APPROVE", "PYTHONPATH",
+                        "TODAY", "TASK_ID", "CACHE_ONLY", "NOW"}
             environment = {key: value for key, value in os.environ.items()
-                           if not key.startswith("OPENAI_") and key not in {"MODEL", "DATA_BASE_URL", "CONDITION", "AUTO_APPROVE", "PYTHONPATH"}
+                           if not key.startswith("OPENAI_") and key not in excluded
                            and not key.lower().endswith("_proxy")}
             environment.update(NO_PROXY="127.0.0.1", PYTHONDONTWRITEBYTECODE="1")
             calendar = root / "var" / "calendar.jsonl"
@@ -96,15 +86,22 @@ def main():
                 return [json.loads(line) for line in calendar.read_text().splitlines()] if calendar.exists() else []
 
             def run(label, replies, *, condition="preview", input_text="yes\n", auto=False,
-                    expected_added=0, expected_exit=0, interactive=False):
+                    expected_added=0, expected_exit=0, interactive=False,
+                    reuse_cache=False, cache_only=False):
                 nonlocal count
+                # Each independent fixture scripts a different answer to the same task.
+                cache = root / "var" / "cache"
+                if not reuse_cache and cache.exists():
+                    shutil.rmtree(cache)
                 server.replies.clear()
                 server.replies.extend(replies)
                 server.requests.clear()
                 server.reads.clear()
                 before_records = records()
                 before_logs = set((root / "logs").glob("*.jsonl"))
-                env = dict(environment)
+                env = dict(environment, TODAY="2026-10-28", TASK_ID=label)
+                if cache_only:
+                    env.update(CACHE_ONLY="1", OPENAI_API_KEY="", OPENAI_BASE_URL="")
                 if condition is not None:
                     env["CONDITION"] = condition
                 if auto:
@@ -138,7 +135,7 @@ def main():
                 raw = path.read_text()
                 rows = [json.loads(line) for line in raw.splitlines()]
                 fields = {"ts", "run_id", "event", "tool", "args", "ok", "model", "duration_ms", "condition"}
-                assert all(fields <= row.keys() and row["condition"] == condition for row in rows)
+                assert all(fields <= row.keys() and row["condition"] == condition and row["task_id"] == label for row in rows)
                 end = "final" if expected_exit == 0 else "error"
                 assert [row["event"] for row in rows if row["event"] in {"final", "error"}] == [end]
                 assert "fixture-only-key" not in raw + stdout.decode() + stderr.decode()
@@ -160,7 +157,17 @@ def main():
             direct, direct_requests, text = run("direct writes without asking and reports afterward", writes,
                                                 condition="direct", input_text="", expected_added=1)
             assert "Executed" in text and "Approve" not in text and "Plan:" not in text
-            assert normalized_requests(preview_requests) == normalized_requests(direct_requests)
+            assert preview_requests == direct_requests
+            assert "id" not in json.loads(direct_requests[-1]["messages"][-1]["content"])["appointment"]
+            before_id = records()[-1]["id"]
+            cached, requests, text = run("cached write still needs preview approval", [], expected_added=1,
+                                         reuse_cache=True, cache_only=True)
+            assert not requests and "Approve" in text and cached[-1]["answer"] == "Created."
+            assert records()[-1]["id"] != before_id
+            denied, requests, _ = run("uncached denial fails offline without a write", [], input_text="no\n",
+                                      expected_exit=1, reuse_cache=True, cache_only=True)
+            assert not requests and "cache miss" in denied[-1]["error"]
+            assert any(row["event"] == "approval_denied" for row in denied)
             for label, answer in [("no", "no\n"), ("blank", "\n"), ("EOF", "")]:
                 rows, _, _ = run("preview " + label + " denies normally", [reply(write), reply(answer="Declined.")], input_text=answer)
                 assert any(row["event"] == "approval_denied" for row in rows)
@@ -191,6 +198,9 @@ def main():
                     assert not text and not any(row["event"].startswith("approval_") for row in rows)
                     pair.append(requests)
                 assert pair[0] == pair[1]
+                reads = list(server.reads)
+                rows, requests, _ = run(f"cached task {index} still reads live data", [], reuse_cache=True)
+                assert not requests and server.reads == reads and rows[-1]["answer"] == "Data received."
             print(f"ALL {count} real CLI checks passed. No provider calls.", flush=True)
         finally:
             server.shutdown()

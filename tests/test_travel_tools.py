@@ -35,6 +35,40 @@ class TravelToolTests(unittest.TestCase):
         self.assertEqual(result["data"], data)
         self.assertEqual((result["origin"], result["destination"]), ("muenchen", "ulm"))
 
+    def test_transfer_count_does_not_imply_a_known_station(self):
+        data = {"connections": [{"changes": 1}, {"changes": 0},
+                                {"changes": 1, "transfer_stations": ["Augsburg"]}]}
+        with patch.object(data_source, "urlopen", return_value=json_response(data)):
+            result = run_connections_tool("https://example.test", {
+                "origin": "ulm", "destination": "muenchen", "date": "2026-10-29",
+            })
+        unknown, direct, known = result["data"]["connections"]
+        self.assertIn("not specified", unknown["transfer_stations"])
+        self.assertNotIn("transfer_stations", direct)
+        self.assertEqual(known["transfer_stations"], ["Augsburg"])
+
+    def test_combined_lookups_report_impossible_transfer_in_either_order(self):
+        day = "2026-10-29"
+        calendar = {"events": [
+            {"start": "09:00", "end": "10:00", "location": "O27/3302"},
+            {"start": "11:00", "end": "12:30", "location": "Muenchen, Werk 2"},
+        ]}
+        for departure in ("09:12", "10:00"):
+            train = {"connections": [{"departure": departure, "arrival": "10:31"}]}
+            for reverse in (False, True):
+                tools = available_tools("https://example.test", Path("unused"))
+                calls = [(tools["get_calendar_day"], {"date": day}),
+                         (tools["get_train_connections"], {"date": day, "origin": "ulm", "destination": "munich"})]
+                with patch("agent.calendar_tool.urlopen", return_value=json_response(calendar)) as days, \
+                        patch.object(data_source, "urlopen", return_value=json_response(train)) as trips:
+                    first, last = [tool.run(args) for tool, args in (calls[::-1] if reverse else calls)]
+                days.assert_called_once()
+                trips.assert_called_once()
+                self.assertNotIn("calendar_conflicts", first)
+                self.assertEqual("calendar_conflicts" in last, departure == "09:12")
+                if departure == "09:12":
+                    self.assertIn(departure, last["calendar_conflicts"][0]["reason"])
+
     def test_city_spellings_are_normalized(self):
         for city in ["Munich", "München", "MUENCHEN", " muenchen "]:
             with self.subTest(city=city):

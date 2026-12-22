@@ -79,7 +79,7 @@ class CalendarTests(unittest.TestCase):
 
 class AgentCliTests(unittest.TestCase):
     def run_cli(self, replies, calendar_responses, task="What is on my calendar?", *,
-                condition="direct", approval_input="", auto_approve=False, context=None, now=None):
+                condition="direct", approval_input="", auto_approve=False, context=None, now=None, env=None):
         client = Mock()
         requests = []
         responses = iter(replies)
@@ -103,6 +103,7 @@ class AgentCliTests(unittest.TestCase):
             environment["AUTO_APPROVE"] = "1"
         if now is not None:
             environment["NOW"] = now
+        environment.update(env or {})
         if context is None:
             context = {"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"],
                        "home": "Ulm", "signals": []}
@@ -139,7 +140,7 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.stdout.strip(), "29 Oct: Workshop. 30 Oct: No appointments.")
         self.assertEqual(result.stderr, "")
-        self.assertEqual([r["tool_choice"] for r in result.requests], ["required", "auto", "auto"])
+        self.assertEqual([r["tool_choice"] for r in result.requests], ["auto", "auto", "auto"])
         self.assertEqual(
             [c.args[0] for c in result.fetch.call_args_list],
             ["https://calendar.example.test/v1/calendar/2026-10-29.json",
@@ -287,6 +288,8 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual([row["tool_call_id"] for row in results], ["calendar", "weather", "train"])
         self.assertEqual(len(result.requests), 2)
         self.assertEqual(results[-1]["result"]["data"]["connections"], [])
+        self.assertGreater(result.requests[-1]["max_completion_tokens"],
+                           result.requests[0]["max_completion_tokens"])
 
     def test_unknown_place_and_missing_date_remain_no_data(self):
         missing = HTTPError("https://calendar.example.test", 404, "No data", {}, None)

@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
-from check_cli import call, normalized_requests, reply
+from check_cli import call, reply
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +68,8 @@ def main():
                                   f"OPENAI_API_KEY=fixture-only-key\nDATA_BASE_URL={base}/data\n")
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith("OPENAI_") and key not in
-                       {"MODEL", "DATA_BASE_URL", "CONDITION", "AUTO_APPROVE", "NOW", "PYTHONPATH"}
+                       {"MODEL", "DATA_BASE_URL", "CONDITION", "AUTO_APPROVE", "NOW", "PYTHONPATH",
+                        "TODAY", "TASK_ID", "CACHE_ONLY"}
                        and not key.lower().endswith("_proxy")}
         environment.update(NO_PROXY="127.0.0.1", PYTHONDONTWRITEBYTECODE="1")
         context_path = server.data / "context.json"
@@ -80,6 +81,9 @@ def main():
 
         def run(label, *, condition="direct", now=None, added=0, model_replies=(), approval="", auto=False,
                 reason="answer", exit_code=0, interactive=False, arguments=None):
+            cache = root / "var" / "cache"
+            if cache.exists():
+                shutil.rmtree(cache)
             server.requests.clear()
             server.reads.clear()
             server.replies = deque(copy.deepcopy(model_replies))
@@ -161,7 +165,7 @@ def main():
             preview, preview_requests, stderr = run("interactive feasible preview waits before write", condition="preview",
                                                      added=1, model_replies=writes, approval="yes\n", interactive=True)
             assert stderr.index("Plan:") < stderr.index("Approve") < stderr.index("Executed")
-            assert normalized_requests(preview_requests) == normalized_requests(direct_requests)
+            assert preview_requests == direct_requests
             assert any(row["event"] == "approval_granted" for row in preview)
             assert all(row["signal"] == feasible_context["signals"][0] for row in direct + preview)
             denied = [writes[0], reply(answer="Not created.")]

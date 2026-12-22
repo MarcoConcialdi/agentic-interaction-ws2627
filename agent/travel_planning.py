@@ -21,6 +21,36 @@ def appointment_city(event, home):
     return city_slug(location.split(",", 1)[0])
 
 
+def timetable_conflicts(calendar, trains, home):
+    """Check a requested route against consecutive appointments on the same day."""
+    conflicts = []
+    try:
+        events = sorted(calendar["data"]["events"], key=lambda event: event["start"])
+        for previous, following in zip(events, events[1:]):
+            if previous.get("all_day") or following.get("all_day"):
+                continue
+            origin, destination = trains["origin"], trains["destination"]
+            if (appointment_city(previous, home) != origin or
+                    appointment_city(following, home) != destination):
+                continue
+            earliest, latest = parse_clock(previous["end"]), parse_clock(following["start"])
+            times = [(parse_clock(c["departure"]), parse_clock(c["arrival"]))
+                     for c in trains["data"]["connections"]]
+            if not any(earliest <= departure < arrival <= latest for departure, arrival in times):
+                reason = "No listed train fits between these two appointments."
+                if times and max(times)[0] < earliest:
+                    reason += f" The last listed departure is {max(times)[0]:%H:%M}, before the first appointment ends."
+                conflicts.append({
+                    "origin": origin, "destination": destination, "date": trains["date"],
+                    "earliest_departure": previous["end"], "latest_arrival": following["start"],
+                    "reason": reason,
+                })
+    except (AttributeError, KeyError, TypeError, ValueError):
+        # Missing times or locations do not establish a conflict.
+        pass
+    return conflicts
+
+
 def plan_travel(base_url, context):
     requested_date = context.now.date().isoformat()
     calendar = get_calendar_day(base_url, requested_date)

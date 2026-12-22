@@ -1,0 +1,8 @@
+{
+  "get_calendar_day": "calendar",
+  "get_weather": "weather",
+  "get_train_connections": "transit",
+  "create_appointment": "create",
+  "list_notes": "notes",
+  "get_note": "notes"
+}
